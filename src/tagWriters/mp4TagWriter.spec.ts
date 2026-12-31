@@ -1,3 +1,6 @@
+/**
+ * @jest-environment node
+ */
 import { Mp4TagWriter } from "./mp4TagWriter";
 
 // Helpers to build a minimal MP4 atom tree we can feed to the writer.
@@ -52,6 +55,18 @@ function readName(view: DataView, offset: number): string {
     name += String.fromCharCode(view.getUint8(offset + 4 + i));
   }
   return name;
+}
+
+// Reads the UTF-8 payload of an ilst entry, skipping the outer atom header
+// (size + name) and the 'data' sub-atom header (size + name + type + locale).
+function readIlstText(buffer: ArrayBuffer, entryName: string): string | null {
+  const entry = findAtom(buffer, ["moov", "udta", "meta", "ilst", entryName]);
+  if (!entry) return null;
+
+  const payloadLength = entry.length - ATOM_HEAD_LENGTH - 16;
+  const payload = new Uint8Array(buffer, entry.offset + ATOM_HEAD_LENGTH + 16, payloadLength);
+
+  return new TextDecoder().decode(payload);
 }
 
 function findAtom(buffer: ArrayBuffer, path: string[]): { offset: number; length: number } | null {
@@ -132,6 +147,54 @@ describe("Mp4TagWriter", () => {
       handler += String.fromCharCode(view.getUint8(hdlr!.offset + ATOM_HEAD_LENGTH + 8 + i));
     }
     expect(handler).toBe("mdir");
+  });
+
+  test("encodes non-ASCII metadata values as UTF-8", async () => {
+    const writer = new Mp4TagWriter(buildMinimalMp4());
+    const title = "ＦＬＯＷ ＡＷＡＹ";
+
+    writer.setTitle(title);
+    writer.setAlbum(title);
+    writer.setArtists(["skeler."]);
+
+    const buffer = await writer.getBuffer();
+    expect(readIlstText(buffer, "©nam")).toBe(title);
+    expect(readIlstText(buffer, "©alb")).toBe(title);
+    expect(readIlstText(buffer, "©ART")).toBe("skeler.");
+  });
+
+  test("encodes mixed multi-byte and surrogate-pair text as UTF-8", async () => {
+    const writer = new Mp4TagWriter(buildMinimalMp4());
+    const title = "skeler. — ＨＹＰＮＯＳ 🎵";
+
+    writer.setTitle(title);
+    writer.setComment("https://soundcloud.com/skelermusic/hypnos");
+
+    const buffer = await writer.getBuffer();
+    expect(readIlstText(buffer, "©nam")).toBe(title);
+    expect(readIlstText(buffer, "©cmt")).toBe("https://soundcloud.com/skelermusic/hypnos");
+
+    const titleAtom = findAtom(buffer, ["moov", "udta", "meta", "ilst", "©nam"]);
+    expect(titleAtom).not.toBeNull();
+    expect(titleAtom!.length).toBe(ATOM_HEAD_LENGTH + 16 + new TextEncoder().encode(title).byteLength);
+  });
+
+  test("keeps atom lengths consistent with multi-byte metadata", async () => {
+    const writer = new Mp4TagWriter(buildMinimalMp4());
+    writer.setTitle("ＦＬＯＷ ＡＷＡＹ");
+    writer.setAlbum("ＨＹＰＮＯＳ");
+    writer.setArtists(["skeler."]);
+
+    const buffer = await writer.getBuffer();
+    const view = new DataView(buffer);
+
+    let offset = 0;
+    while (offset < buffer.byteLength) {
+      const len = view.getUint32(offset);
+      expect(len).toBeGreaterThan(0);
+      offset += len;
+    }
+    expect(offset).toBe(buffer.byteLength);
   });
 
   test("encoded atom length equals returned buffer length", async () => {

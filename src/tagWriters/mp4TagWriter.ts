@@ -411,17 +411,8 @@ class Mp4 {
   }
 
   private _getBufferFromString(input: string): ArrayBuffer {
-    // return new TextEncoder().encode(input).buffer;
-
-    const buffer = new ArrayBuffer(input.length);
-    const bufferView = new DataView(buffer);
-    const chars = this._getCharCodes(input);
-
-    for (let i = 0; i < chars.length; i++) {
-      bufferView.setUint8(i, chars[i]);
-    }
-
-    return buffer;
+    // iTunes metadata values are declared as UTF-8 (data atom type 1)
+    return new TextEncoder().encode(input).buffer;
   }
 
   private _getCharCodes(input: string) {
